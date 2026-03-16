@@ -1,6 +1,13 @@
 # CHANGELOG
 
-## 0.1.4 (2024-11-04
+## 0.2.0 (2026-03-16)
+* Update to Swift 6
+* Add method `isPurchasedAnyOf(_ products: some Collection<ProductRepresentable>)`
+* Fix `purchase()` not resetting `loadingInProgress` when product is not found
+* Fix `listenForTransactionUpdates` never delivering external transaction updates
+* Remove redundant `DispatchQueue.main.async` dispatch (class is `@MainActor`)
+
+## 0.1.4 (2024-11-04)
 * Add `grantExternalEntitlements` to constructor, so we can choose whether to give entitlements to purchases verified from outside the app.
 
 ## 0.1.3 (2024-10-31)

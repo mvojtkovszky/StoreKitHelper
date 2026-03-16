@@ -43,26 +43,29 @@ public class PurchaseHelper: ObservableObject {
         self.allProductIds = products.map { $0.getId() }
         self.storeKitCommunicator = StoreKitCommunicator(autoFinishTransactions: autoFinishTransactions)
         
-        Task {
+        Task { [weak self, storeKitCommunicator] in
             // listen for updates outside of the app
-            for productId in await storeKitCommunicator.listenForTransactionUpdatesAsync() {
-                updateUI { [weak self] in
-                    guard let self else { return }
-                    if grantExternalEntitlements && !self.purchasedProductIds.contains(productId) {
-                        self.purchasedProductIds.append(productId)
-                    }
+            for await productId in storeKitCommunicator.listenForTransactionUpdates() {
+                guard let self else { return }
+                if grantExternalEntitlements && !self.purchasedProductIds.contains(productId) {
+                    self.purchasedProductIds.append(productId)
                 }
             }
         }
     }
     
-    /// Determine if a given product has been purchased.
-    public func isPurchased(_ product: ProductRepresentable) -> Bool {
+    /// Determine if any of the given products has been purchased
+    public func isPurchasedAnyOf(_ products: any Collection<ProductRepresentable>) -> Bool {
         guard purchasesSynced else {
             print("PurchaseHelper purchases not synced yet. Call syncPurchases() first")
             return false
         }
-        return purchasedProductIds.contains(product.getId())
+        return products.contains(where: { purchasedProductIds.contains($0.getId()) })
+    }
+    
+    /// Determine if a given product has been purchased.
+    public func isPurchased(_ product: ProductRepresentable) -> Bool {
+        return isPurchasedAnyOf([product])
     }
     
     /// Get `StoreKit`product for given app product.
@@ -95,17 +98,14 @@ public class PurchaseHelper: ObservableObject {
             
             let fetchedProducts = await fetchTask
             let syncedIds = await syncTask
-            
-            updateUI { [weak self] in
-                guard let self = self else { return }
-                if let products = fetchedProducts {
-                    self.products = products
-                    self.productsFetched = true
-                }
-                self.purchasedProductIds = syncedIds
-                self.purchasesSynced = true
-                self.loadingInProgress = false
+
+            if let products = fetchedProducts {
+                self.products = products
+                self.productsFetched = true
             }
+            self.purchasedProductIds = syncedIds
+            self.purchasesSynced = true
+            self.loadingInProgress = false
         }
     }
     
@@ -123,12 +123,9 @@ public class PurchaseHelper: ObservableObject {
         
         Task {
             let products = await storeKitCommunicator.fetchProductsAsync(productIds: productIds)
-            updateUI { [weak self] in
-                guard let self = self else { return }
-                self.products = products ?? []
-                self.productsFetched = true
-                self.loadingInProgress = false
-            }
+            self.products = products ?? []
+            self.productsFetched = true
+            self.loadingInProgress = false
         }
     }
     
@@ -145,12 +142,9 @@ public class PurchaseHelper: ObservableObject {
         
         Task {
             let purchasedProductIds = await storeKitCommunicator.syncPurchasesAsync()
-            updateUI { [weak self] in
-                guard let self = self else { return }
-                self.purchasedProductIds = purchasedProductIds
-                self.purchasesSynced = true
-                self.loadingInProgress = false
-            }
+            self.purchasedProductIds = purchasedProductIds
+            self.purchasesSynced = true
+            self.loadingInProgress = false
         }
     }
     
@@ -168,22 +162,15 @@ public class PurchaseHelper: ObservableObject {
         if let storeProduct = getProduct(product) {
             Task {
                 let productId = await storeKitCommunicator.purchaseAsync(product: storeProduct, options: options)
-                updateUI { [weak self] in
-                    guard let self = self else { return }
-                    if let productId, !self.purchasedProductIds.contains(productId) {
-                        self.purchasedProductIds.append(productId)
-                    }
-                    self.loadingInProgress = false
+                if let productId, !self.purchasedProductIds.contains(productId) {
+                    self.purchasedProductIds.append(productId)
                 }
+                self.loadingInProgress = false
             }
         } else {
             print("PurchaseHelper no product found with id \(product.getId())")
+            self.loadingInProgress = false
         }
     }
 
-    private func updateUI(_ updates: @escaping () -> Void) {
-        DispatchQueue.main.async {
-            updates()
-        }
-    }
 }

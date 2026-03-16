@@ -72,17 +72,23 @@ final internal class StoreKitCommunicator: Sendable {
         }
     }
     
-    func listenForTransactionUpdatesAsync() async -> [String] {
-        var verifiedProductIdsOutsideTheApp: [String] = []
-        for await result in Transaction.updates {
-            if case .verified(let transaction) = result {
-                print("PurchaseHelper transaction updated outside the app: \(transaction.productID)")
-                if autoFinishTransactions {
-                    await transaction.finish()
+    func listenForTransactionUpdates() -> AsyncStream<String> {
+        AsyncStream { continuation in
+            let task = Task {
+                for await result in Transaction.updates {
+                    if case .verified(let transaction) = result {
+                        print("PurchaseHelper transaction updated outside the app: \(transaction.productID)")
+                        if autoFinishTransactions {
+                            await transaction.finish()
+                        }
+                        continuation.yield(transaction.productID)
+                    }
                 }
-                verifiedProductIdsOutsideTheApp.append(transaction.productID)
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
             }
         }
-        return verifiedProductIdsOutsideTheApp
     }
 }
