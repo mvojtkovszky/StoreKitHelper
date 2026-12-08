@@ -76,6 +76,73 @@ struct PaywallView: View {
 Since `PurchaseHelper` is an `ObservableObject`, any change will automatically propagate to the views utilizing any of the public properties or getters using those properties, as demonstrated in the example above.
 
 
+## Awaiting results
+
+The calls above are fire-and-forget: they return at once, and one made while `loadingInProgress` is `true` is ignored. When you want to know how something went, use the awaitable calls. Called while another operation is running, they wait for it and then do their work; `loadingInProgress` is `true` while they run.
+
+### Purchase with an outcome
+
+```swift
+switch await purchaseHelper.purchaseAndWait(AppProduct.subscription1) {
+case .purchased:
+    // verified and counted as purchased
+case .cancelled:
+    // the user closed the purchase sheet
+case .pending:
+    // Ask to Buy or strong customer authentication; if approved later, it arrives through the transaction listener
+case .failed(let failure):
+    // .productNotFound, .unverified(error), .error(error) or .unknownResult; failure.error holds the error if there is one
+}
+```
+
+### Free trial and eligibility
+
+```swift
+if let trial = purchaseHelper.getFreeTrialOffer(AppProduct.subscription1),
+   await purchaseHelper.isEligibleForIntroOffer(AppProduct.subscription1) == true {
+    // show "Start \(trial.period.value)-\(trial.period.unit) free trial"
+}
+```
+
+Eligibility is per subscription group: a user who has had an introductory offer, or a subscription, of any product in the group is not eligible for the group's introductory offers. `isEligibleForIntroOffer` returns `nil` when the product is not fetched or is not a subscription.
+
+### Restore purchases
+
+```swift
+Button("Restore purchases") {
+    Task {
+        switch await purchaseHelper.restorePurchases() {
+        case .completed(let anyPurchased):
+            // anyPurchased: any of the helper's products is owned now
+        case .cancelled, .failed:
+            // the App Store sync did not finish; the purchases on the device were still synced,
+            // so purchaseHelper.isPurchased(...) is up to date
+        }
+    }
+}
+```
+
+`restorePurchases()` runs `AppStore.sync()`, which may ask the user to sign in. Use it only behind an explicit button; `syncPurchases()` is enough everywhere else.
+
+### Fetch and sync, awaited
+
+```swift
+await purchaseHelper.fetchAndSyncAndWait()          // returns purchasesReady
+let fetched = await purchaseHelper.fetchProductsAndWait()
+await purchaseHelper.syncPurchasesAndWait()
+```
+
+### Changes from outside the app
+
+Transactions made outside the app (another device, an approved Ask to Buy, a refund) arrive through a listener the helper starts on init. A valid one is granted (unless `grantExternalEntitlements` is `false`). For a revoked, expired or upgraded-away one, the helper asks the store's current entitlements whether the product is still owned and removes it only if not, so a subscription in its billing grace period or a late, older renewal keeps it. To hear about it:
+
+```swift
+purchaseHelper.onPurchasesChangedExternally = {
+    // the purchased products changed; check isPurchased(...) again
+}
+```
+
+
 ## Is That All?
 
 Yes, that’s all you need to get started! There’s no unnecessary boilerplate or overcomplicated abstractions. Everything runs smoothly behind the scenes.
@@ -91,6 +158,12 @@ To integrate it into your project, add it via Swift Package Manager or manually.
 1. In Xcode, select `File > Add Packages`.
 2. Enter the URL of the StoreKitHelper repository.
 3. Choose the latest version and install.
+
+Or in `Package.swift`:
+
+```swift
+.package(url: "https://github.com/mvojtkovszky/StoreKitHelper", from: "0.3.0")
+```
 
 
 ## Contributing

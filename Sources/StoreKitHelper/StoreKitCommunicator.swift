@@ -8,80 +8,124 @@
 import Foundation
 import StoreKit
 
-final internal class StoreKitCommunicator: Sendable {
-    private let autoFinishTransactions: Bool
-    
-    init(autoFinishTransactions: Bool) {
-        self.autoFinishTransactions = autoFinishTransactions
+/// A product as the helper sees it. StoreKit's `Product` conforms; tests use their own values.
+internal protocol StoreProduct: Sendable {
+    var id: String { get }
+}
+
+extension Product: StoreProduct {}
+
+/// The parts of a verified transaction the helper decides on, plus a way to finish it.
+internal struct StoreTransaction: Sendable {
+    let productId: String
+    let revocationDate: Date?
+    let expirationDate: Date?
+    let isUpgraded: Bool
+    let finish: @Sendable () async -> Void
+
+    init(
+        productId: String,
+        revocationDate: Date? = nil,
+        expirationDate: Date? = nil,
+        isUpgraded: Bool = false,
+        finish: @escaping @Sendable () async -> Void = {}
+    ) {
+        self.productId = productId
+        self.revocationDate = revocationDate
+        self.expirationDate = expirationDate
+        self.isUpgraded = isUpgraded
+        self.finish = finish
     }
-    
-    func fetchProductsAsync(productIds: [String]) async -> [Product]? {
-        do {
-            let products = try await Product.products(for: productIds)
-            print("PurchaseHelper products have been fetched \(products.map { $0.id })")
-            return products
-        } catch {
-            print("PurchaseHelper Error fetching products: \(error)")
-            return nil
+
+    /// `false` when the transaction was refunded or revoked, its subscription period has ended, or it is the old side of an upgrade.
+    func grantsAccess(now: Date) -> Bool {
+        if revocationDate != nil || isUpgraded {
+            return false
         }
+        if let expirationDate, expirationDate <= now {
+            return false
+        }
+        return true
     }
-    
-    func syncPurchasesAsync() async -> [String] {
-        var newPurchasedProductIds: [String] = []
+}
+
+/// What `Product.purchase()` returned, with the verified transaction reduced to `StoreTransaction`.
+internal enum StorePurchaseResult: Sendable {
+    case verified(StoreTransaction)
+    case unverified(any Error)
+    case userCancelled
+    case pending
+    case unknown
+}
+
+/// Every call the helper makes to the App Store. `StoreKitCommunicator` is the real one; tests use a fake.
+internal protocol StoreClient: Sendable {
+    /// Throws when the store could not be reached.
+    func products(for productIds: [String]) async throws -> [any StoreProduct]
+    /// The verified transactions in `Transaction.currentEntitlements`, unfinished.
+    func currentEntitlements() async -> [StoreTransaction]
+    func purchase(_ product: any StoreProduct, options: Set<Product.PurchaseOption>) async throws -> StorePurchaseResult
+    /// `nil` when the product is not an auto-renewable subscription.
+    func isEligibleForIntroOffer(_ product: any StoreProduct) async -> Bool?
+    /// `AppStore.sync()`
+    func syncWithAppStore() async throws
+    /// The verified transactions from `Transaction.updates`, unfinished. Cancelling the consumer ends the stream.
+    func transactionUpdates() -> AsyncStream<StoreTransaction>
+}
+
+final internal class StoreKitCommunicator: StoreClient {
+
+    func products(for productIds: [String]) async throws -> [any StoreProduct] {
+        return try await Product.products(for: productIds)
+    }
+
+    func currentEntitlements() async -> [StoreTransaction] {
+        var transactions: [StoreTransaction] = []
         for await result in Transaction.currentEntitlements {
             if case .verified(let transaction) = result {
-                if autoFinishTransactions {
-                    await transaction.finish()
-                }
-                newPurchasedProductIds.append(transaction.productID)
+                transactions.append(Self.storeTransaction(transaction))
             }
         }
-        print("PurchaseHelper syncPurchases complete, purchased products: \(newPurchasedProductIds)")
-        return newPurchasedProductIds
+        return transactions
     }
-    
-    func purchaseAsync(product: Product, options: Set<Product.PurchaseOption> = []) async -> String? {
-        do {
-            let result = try await product.purchase(options: options)
-            switch result {
-            case .success(let verification):
-                switch verification {
-                case .verified(let transaction):
-                    print("PurchaseHelper transaction verified for \(transaction.productID)")
-                    if autoFinishTransactions {
-                        await transaction.finish()
-                    }
-                    return transaction.productID
-                case .unverified:
-                    print("PurchaseHelper transaction unverified")
-                    return nil
-                }
-            case .userCancelled:
-                print("PurchaseHelper user canceled the purchase")
-                return nil
-            case .pending:
-                print("PurchaseHelper purchase pending")
-                return nil
-            @unknown default:
-                print("PurchaseHelper encountered an unknown purchase result")
-                return nil
-            }
-        } catch {
-            print("PurchaseHelper failed: \(error)")
+
+    func purchase(_ product: any StoreProduct, options: Set<Product.PurchaseOption>) async throws -> StorePurchaseResult {
+        guard let product = product as? Product else {
+            return .unknown
+        }
+        let result = try await product.purchase(options: options)
+        switch result {
+        case .success(.verified(let transaction)):
+            return .verified(Self.storeTransaction(transaction))
+        case .success(.unverified(_, let error)):
+            return .unverified(error)
+        case .userCancelled:
+            return .userCancelled
+        case .pending:
+            return .pending
+        @unknown default:
+            return .unknown
+        }
+    }
+
+    func isEligibleForIntroOffer(_ product: any StoreProduct) async -> Bool? {
+        guard let subscription = (product as? Product)?.subscription else {
             return nil
         }
+        return await subscription.isEligibleForIntroOffer
     }
-    
-    func listenForTransactionUpdates() -> AsyncStream<String> {
+
+    func syncWithAppStore() async throws {
+        try await AppStore.sync()
+    }
+
+    func transactionUpdates() -> AsyncStream<StoreTransaction> {
         AsyncStream { continuation in
             let task = Task {
                 for await result in Transaction.updates {
                     if case .verified(let transaction) = result {
                         print("PurchaseHelper transaction updated outside the app: \(transaction.productID)")
-                        if autoFinishTransactions {
-                            await transaction.finish()
-                        }
-                        continuation.yield(transaction.productID)
+                        continuation.yield(Self.storeTransaction(transaction))
                     }
                 }
                 continuation.finish()
@@ -90,5 +134,15 @@ final internal class StoreKitCommunicator: Sendable {
                 task.cancel()
             }
         }
+    }
+
+    private static func storeTransaction(_ transaction: Transaction) -> StoreTransaction {
+        StoreTransaction(
+            productId: transaction.productID,
+            revocationDate: transaction.revocationDate,
+            expirationDate: transaction.expirationDate,
+            isUpgraded: transaction.isUpgraded,
+            finish: { await transaction.finish() }
+        )
     }
 }
