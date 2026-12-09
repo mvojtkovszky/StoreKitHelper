@@ -46,7 +46,7 @@ struct MainView: View {
 
 ```swift
 struct PaywallView: View {
-    @EnvironmentObject purchaseHelper: PurchaseHelper
+    @EnvironmentObject var purchaseHelper: PurchaseHelper
     
     var body: some View {
         VStack {
@@ -106,6 +106,31 @@ if let trial = purchaseHelper.getFreeTrialOffer(AppProduct.subscription1),
 
 Eligibility is per subscription group: a user who has had an introductory offer, or a subscription, of any product in the group is not eligible for the group's introductory offers. `isEligibleForIntroOffer` returns `nil` when the product is not fetched or is not a subscription.
 
+### A plan with or without the free trial
+
+The App Store applies a product's introductory offer to every purchase by an eligible user; the app cannot buy that product without it. To let users choose (a "free trial" switch on the paywall), set up two products per period in the same subscription group, at the same price and level: one with the free trial as its introductory offer and one without any. Buy the trial product only while the switch is on:
+
+```swift
+enum AppProduct: String, CaseIterable, ProductRepresentable {
+    case yearly = "yourApp.sub.yearly"
+    case yearlyTrial = "yourApp.sub.yearly_7D"   // introductory offer: free trial, 1 week
+
+    func getId() -> String { rawValue }
+}
+
+// Offer the switch only to users who can have the trial
+let trial = purchaseHelper.getFreeTrialOffer(AppProduct.yearlyTrial)
+let canHaveTrial = trial != nil && await purchaseHelper.isEligibleForIntroOffer(AppProduct.yearlyTrial) == true
+
+// trialOn: the paywall's switch, shown only when canHaveTrial
+let result = await purchaseHelper.purchaseAndWait(trialOn && canHaveTrial ? AppProduct.yearlyTrial : AppProduct.yearly)
+
+// Either product grants the same access
+let hasPro = purchaseHelper.isPurchased(AppProduct.yearly) || purchaseHelper.isPurchased(AppProduct.yearlyTrial)
+```
+
+Show the plain product's price on the paywall: both products cost the same once the trial ends. The store gives the trial's length as `trial.period` (a value and a unit); a one-week trial comes as 1 week, since App Store Connect offers no 7-day duration.
+
 ### Restore purchases
 
 ```swift
@@ -140,6 +165,21 @@ Transactions made outside the app (another device, an approved Ask to Buy, a ref
 purchaseHelper.onPurchasesChangedExternally = {
     // the purchased products changed; check isPurchased(...) again
 }
+```
+
+
+## Options
+
+```swift
+PurchaseHelper(
+    products: AppProduct.allCases,
+    // call Transaction.finish() on verified transactions (default true);
+    // leave it on unless you verify transactions on your own backend and finish them there
+    autoFinishTransactions: true,
+    // mark a product purchased when a verified transaction for it arrives from outside the app,
+    // such as another device or an approved Ask to Buy (default true)
+    grantExternalEntitlements: true
+)
 ```
 
 
